@@ -208,26 +208,30 @@ int uv_resident_set_memory(size_t* rss) {
 }
 
 
-/* Uptime (firebox#46C): clock_gettime(CLOCK_MONOTONIC). The runtime maps it to
- * the HOST's monotonic clock, not to time-since-instance-start. MEASURED
- * 2026-10-04 on Darwin: os.uptime() in the guest read 1446400.69 s while the
- * host's kern.boottime put boot 1446398 s before `date`, and
- * clock_gettime(CLOCK_MONOTONIC) on the host read 1446398 -- so this is
- * time-since-host-boot, which is what uptime means. The E65 runtime now serves
- * /proc/uptime (which linux.c reads first); MEASURED on the E65 binary it reads
- * from the same clock (file 1476580.53, os.uptime() 1476580.54 a moment later),
- * so there is nothing to reconcile and the call stays on the clock itself,
- * which also works on the current pin and in the browser where the file is
- * absent. linux.c's own fallback is CLOCK_BOOTTIME, which wasix-libc does not
- * define; on a Linux host CLOCK_MONOTONIC stops across suspend where
- * CLOCK_BOOTTIME does not, so there the figure can read low by the suspended
- * time. It is a measured clock, never a constant.
+/* Uptime (firebox#46C, #EP2) follows linux.c: read /proc/uptime first so the
+ * environment's reported uptime wins, then use CLOCK_BOOTTIME. wasix-libc
+ * forwards CLOCK_BOOTTIME to clock_boottime_get, which includes suspend.
+ *
+ * MEASURED 2026-10-04 on Darwin with the old CLOCK_MONOTONIC implementation:
+ * guest os.uptime() was 1446400.69 s; host kern.boottime put boot 1446398 s
+ * before `date`, and host CLOCK_MONOTONIC read 1446398 s. On the E65 binary
+ * /proc/uptime read 1476580.53 s and os.uptime() 1476580.54 s a moment later.
+ * MEASURED 2026-11-28 after host sleep: os.uptime() read 4814.416 s and
+ * /proc/uptime 12684.19 s. The gap matched the ~7870 s between Darwin's
+ * CLOCK_UPTIME_RAW (guest MONOTONIC) and CLOCK_MONOTONIC_RAW (guest BOOTTIME).
  */
 int uv_uptime(double* uptime) {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+  struct timespec now;
+  char buf[128];
+
+  if (0 == uv__slurp("/proc/uptime", buf, sizeof(buf)))
+    if (1 == sscanf(buf, "%lf", uptime))
+      return 0;
+
+  if (clock_gettime(CLOCK_BOOTTIME, &now))
     return UV__ERR(errno);
-  *uptime = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+
+  *uptime = now.tv_sec;
   return 0;
 }
 
